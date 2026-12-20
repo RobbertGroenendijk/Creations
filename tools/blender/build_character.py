@@ -28,7 +28,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import character_def as cd
 
 DENSE = sys.argv[sys.argv.index('--') + 2] if len(sys.argv) > sys.argv.index('--') + 2 else 'clay_dense.npz'
-VOXEL_SIZE = 0.026  # ~ quad edge length in metres
+VOXEL_SIZE = 0.03  # ~ quad edge length in metres
 
 def M3(a): return Matrix([list(r) for r in a])
 def V(a): return Vector([float(x) for x in a])
@@ -88,9 +88,13 @@ def add_ellipsoid(bone, pos, scale, rot=(0, 0, 0), mat=MAT_CLAY, radius=1.0, phi
     add_grid(rows, [center] * len(rows), lambda p: {bone: 1.0}, mat)
 
 for s, sx in (('L', 1), ('R', -1)):
-    add_ellipsoid('head', (0.105 * sx, 0.16, 0.225), (0.088,) * 3, (0, 0.18 * sx, 0), MAT_EYE, lat=12, lon=20)
-    add_ellipsoid('head', (0.119 * sx, 0.152, 0.305), (0.036, 0.036, 0.018), mat=MAT_PUPIL, lat=6, lon=12)
-    add_ellipsoid(f'lid_{s}', (0, 0, 0), (1, 1, 1), radius=0.095, phi_max=math.pi * 0.42, lat=5, lon=20)
+    # eyeball sits in a socket carved into the clay (see character_def.clay_sdf)
+    add_ellipsoid('head', cd.EYE_POS(sx), (cd.EYE_R,) * 3, cd.EYE_EULER(sx), MAT_EYE, lat=14, lon=24)
+    gaze = M3(cd.euler3(*cd.PUPIL_EULER(sx)))
+    pupil_pos = Vector(cd.EYE_POS(sx)) + gaze @ Vector((0, 0, cd.EYE_R - 0.013))
+    add_ellipsoid('head', tuple(pupil_pos), (0.041, 0.035, 0.0145), cd.PUPIL_EULER(sx), MAT_PUPIL, lat=8, lon=16)
+    # eyelid: a clay cap tucked inside the socket gap; the Blink action sweeps it over the eye
+    add_ellipsoid(f'lid_{s}', (0, 0, 0), (1, 1, 1), radius=cd.EYE_R + 0.0035, phi_max=math.pi * 0.47, lat=6, lon=24)
 
 # ---------------------------------------------------------------- Blender scene
 bpy.ops.wm.read_factory_settings(use_empty=True)
@@ -155,21 +159,46 @@ relax = clay.modifiers.new('relax', 'SMOOTH')
 relax.factor = 0.5
 relax.iterations = 6
 bpy.ops.object.modifier_apply(modifier='relax')
+# extra density only where the face detail is (eye rims, sockets, mouth groove)
+import bmesh
+Cinv = C.inverted()
+eye_cs = [np.array(cd.eye_frame(sx)[0]) for sx in (1, -1)]
+def needs_detail(pj, eye_r, mouth_r):
+    # only the ring where clay meets the eyeball + the rim; the dish behind the eyeball is hidden
+    if any(0.07 < np.linalg.norm(pj - c) < eye_r for c in eye_cs): return True
+    return np.min(np.linalg.norm(cd.MOUTH_PTS - pj, axis=1)) < mouth_r
+for eye_r, mouth_r in ((0.125, 0.04), (0.11, 0.026)):
+    bm = bmesh.new(); bm.from_mesh(clay.data)
+    sel = [f for f in bm.faces if needs_detail(np.array(Cinv @ f.calc_center_median()), eye_r, mouth_r)]
+    edges = list({e for f in sel for e in f.edges})
+    bmesh.ops.subdivide_edges(bm, edges=edges, cuts=1, use_grid_fill=True)
+    bm.to_mesh(clay.data); bm.free()
 clay_me = clay.data
 print(f'retopo clay: {len(clay_me.vertices)} verts, {len(clay_me.polygons)} faces, '
       f'{sum(len(p.vertices) == 4 for p in clay_me.polygons)} quads')
 
 Cinv = C.inverted()
 cv = np.array([list(Cinv @ v.co) for v in clay_me.vertices])
-# snap onto the exact clay surface (Newton steps along the SDF gradient)
-for _ in range(6):
-    d = cd.clay_sdf(cv)
-    g = np.zeros_like(cv)
-    for k in range(3):
-        e = np.zeros(3); e[k] = 1e-3
-        g[:, k] = (cd.clay_sdf(cv + e) - cd.clay_sdf(cv - e)) / 2e-3
-    g /= np.maximum(np.linalg.norm(g, axis=1, keepdims=True), 1e-9)
-    cv -= d[:, None] * g
+# alternate: relax (even spacing) -> snap onto the exact clay surface (Newton steps along the SDF gradient)
+E = np.array([list(e.vertices) for e in clay_me.edges])
+deg = np.bincount(E.ravel(), minlength=len(cv)).astype(float)[:, None]
+def snap(cv, steps):
+    for _ in range(steps):
+        d = cd.clay_sdf(cv)
+        g = np.zeros_like(cv)
+        for k in range(3):
+            e = np.zeros(3); e[k] = 5e-4
+            g[:, k] = (cd.clay_sdf(cv + e) - cd.clay_sdf(cv - e)) / 1e-3
+        g /= np.maximum(np.linalg.norm(g, axis=1, keepdims=True), 1e-9)
+        cv = cv - d[:, None] * g
+    return cv
+cv = snap(cv, 6)
+for _ in range(4):
+    acc = np.zeros_like(cv)
+    np.add.at(acc, E[:, 0], cv[E[:, 1]])
+    np.add.at(acc, E[:, 1], cv[E[:, 0]])
+    cv = cv + 0.5 * (acc / np.maximum(deg, 1) - cv)
+    cv = snap(cv, 4)
 print('max surface error after snap:', float(np.abs(cd.clay_sdf(cv)).max()))
 wnames, W = cd.skin_weights(cv)
 clay_faces = [list(p.vertices) for p in clay_me.polygons]
@@ -271,9 +300,9 @@ def make_action(name, frames, fn):
 make_action('Walk', 24, lambda u, t: gait(TAU * u, 1, 0, 0))
 make_action('Run', 18, lambda u, t: gait(TAU * u, 1, 1, 0))
 def blink(u, t):
-    b = math.sin(math.pi * u) * 1.15
+    b = math.sin(math.pi * u) * (cd.LID_CLOSED_X - cd.LID_OPEN_X)
     return {'lid_L': (b, 0, 0), 'lid_R': (b, 0, 0)}, 0
-make_action('Blink', 6, blink)
+make_action('Blink', 8, blink)
 idle = make_action('Idle', 120, lambda u, t: gait(0, 0, 0, t))
 arm.animation_data.action = idle
 scene.frame_start, scene.frame_end = 0, 120

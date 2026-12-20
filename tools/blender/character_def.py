@@ -28,8 +28,17 @@ for _s, _sx in (('L', 1), ('R', -1)):
         (f'thigh_{_s}', 'hips', (0.14 * _sx, -0.08, 0), (0, 0, 0), (0, -LEG_UP, 0)),
         (f'shin_{_s}', f'thigh_{_s}', (0, -LEG_UP, 0), (0, 0, 0), (0, -LEG_LO, 0)),
         (f'foot_{_s}', f'shin_{_s}', (0, -LEG_LO, 0), (0, 0, 0), (0, -0.06, 0.16)),
-        (f'lid_{_s}', 'head', (0.105 * _sx, 0.16, 0.225), (0.45, 0.18 * _sx, 0), (0, 0, 0.12)),
+        (f'lid_{_s}', 'head', (0.1 * _sx, 0.15, 0.222), (-1.25, 0.2 * _sx, 0), (0, 0, 0.12)),
     ]
+# Eyes: embedded in sockets carved into the head (head-bone local coordinates)
+EYE_R = 0.085
+EYE_POS = lambda sx: (0.1 * sx, 0.15, 0.222)
+EYE_EULER = lambda sx: (-0.08, 0.2 * sx, 0.0)   # eye axis = this rotation applied to +Z
+PUPIL_EULER = lambda sx: (-0.32, 0.24 * sx, 0.0)  # gaze slightly up, like the reference
+SOCKET_GAP = -0.022  # socket is a dish well *behind* the eyeball surface; clay rolls in and meets the eye cleanly
+LID_OPEN_X = -1.25   # lid tucked up and back inside the clay
+LID_CLOSED_X = 1.5   # lid swept down over the eye
+
 NAMES = [b[0] for b in BONES]
 REST = {b[0]: b[3] for b in BONES}
 
@@ -65,7 +74,7 @@ PROFILE = [(0.0, 0.60), (0.18, 0.625), (0.29, 0.70), (0.32, 0.84), (0.315, 1.02)
            (0.27, 1.50), (0.285, 1.70), (0.27, 1.86), (0.20, 1.97), (0.10, 2.025), (0.0, 2.04)]
 
 
-def _catmull(pts, samples=10):
+def _catmull(pts, samples=40):
     pts = [pts[0]] + list(pts) + [pts[-1]]
     out = []
     for i in range(1, len(pts) - 2):
@@ -120,6 +129,21 @@ def sd_ellipsoid(p, c, radii, R=np.eye(3)):
     return k0 * (k0 - 1.0) / np.maximum(k1, 1e-9)
 
 
+def sd_torus(p, c, axis, R, r):
+    q = p - c
+    h = q @ axis
+    radial = np.sqrt(np.maximum((q * q).sum(1) - h * h, 0))
+    return np.sqrt((radial - R) ** 2 + h * h) - r
+
+
+def sd_sphere(p, c, r):
+    return np.sqrt(((p - c) ** 2).sum(1)) - r
+
+
+def smax(a, b, k):
+    return -smin(-a, -b, k)
+
+
 def smin(a, b, k):
     h = np.clip(0.5 + 0.5 * (b - a) / k, 0, 1)
     return b + (a - b) * h - k * h * (1 - h)
@@ -127,6 +151,30 @@ def smin(a, b, k):
 
 def _part_world(bone, pos, rot_e=(0, 0, 0)):
     return P0[bone] + F0[bone] @ np.array(pos, float), F0[bone] @ euler3(*rot_e)
+
+
+def eye_frame(sx):
+    c, R = _part_world('head', EYE_POS(sx), EYE_EULER(sx))
+    return c, R @ np.array((0, 0, 1.0))
+
+
+def _head_surface_z(x, y):
+    r = np.interp(y, _PROF[:, 1], _PROF[:, 0])
+    return np.sqrt(np.maximum(r * r - x * x, 0))
+
+
+# simple smile: a shallow groove made of three short capsules along an arc
+MOUTH_Y, MOUTH_W, MOUTH_CURVE, MOUTH_R = 1.635, 0.1, 0.022, 0.011
+_mx = np.linspace(-MOUTH_W, MOUTH_W, 8)
+_my = MOUTH_Y + MOUTH_CURVE * (_mx / MOUTH_W) ** 2
+MOUTH_PTS = np.stack([_mx, _my, _head_surface_z(_mx, _my) - 0.003], 1)
+
+
+def sd_mouth(p):
+    d = np.full(len(p), np.inf)
+    for a, b in zip(MOUTH_PTS[:-1], MOUTH_PTS[1:]):
+        d = np.minimum(d, sd_capsule(p, a, b, MOUTH_R, MOUTH_R)[0])
+    return d
 
 
 def primitives(p):
@@ -167,13 +215,14 @@ def primitives(p):
         df = sd_ellipsoid(p, fc, (0.088, 0.055, 0.158), fR)
         out.append((f'leg_{s}', dl, {f'thigh_{s}': 1 - w, f'shin_{s}': w}))
         out.append((f'foot_{s}', df, {f'foot_{s}': np.ones(len(p))}))
-    # brow
-    bc, bR = _part_world('head', (0, 0.255, 0.205), (0.3, 0, 0))
-    out.append(('brow', sd_ellipsoid(p, bc, (0.16, 0.028, 0.06), bR), {'head': np.ones(len(p))}))
+    # raised clay rims around the eye sockets
+    for s, sx in (('L', 1), ('R', -1)):
+        c, a = eye_frame(sx)
+        out.append((f'rim_{s}', sd_torus(p, c + a * 0.028, a, 0.084, 0.02), {'head': np.ones(len(p))}))
     return out
 
 
-BLEND = {'arm': 0.06, 'hand': 0.035, 'leg': 0.07, 'foot': 0.045, 'brow': 0.08}
+BLEND = {'arm': 0.06, 'hand': 0.035, 'leg': 0.07, 'foot': 0.045, 'rim': 0.045, 'socket': 0.02, 'mouth': 0.008}
 
 
 def clay_sdf(p):
@@ -184,7 +233,11 @@ def clay_sdf(p):
         leg = smin(prims[f'leg_{s}'], prims[f'foot_{s}'], BLEND['foot'])
         d = smin(d, arm, BLEND['arm'])
         d = smin(d, leg, BLEND['leg'])
-    d = smin(d, prims['brow'], BLEND['brow'])
+    for s, sx in (('L', 1), ('R', -1)):
+        c, _ = eye_frame(sx)
+        d = smin(d, prims[f'rim_{s}'], BLEND['rim'])
+        d = smax(d, -sd_sphere(p, c, EYE_R + SOCKET_GAP), BLEND['socket'])
+    d = smax(d, -sd_mouth(p), BLEND['mouth'])
     return d
 
 
