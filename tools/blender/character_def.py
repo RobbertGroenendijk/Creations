@@ -1,0 +1,210 @@
+"""
+Shared, numpy-only definition of the clay character:
+skeleton (rest pose), the signed-distance-field sculpt, and skin weights.
+
+Frame: Y up, +Z forward (three.js convention), metres. Feet on y = 0.
+Used by make_clay_mesh.py (marching cubes) and build_character.py (Blender).
+"""
+import numpy as np
+
+# ------------------------------------------------------------------ skeleton
+ARM_UP, ARM_LO, LEG_UP, LEG_LO = 0.30, 0.28, 0.34, 0.34
+HIPS_Y = 0.85
+ARM_SPLAY = 0.55  # rest A-pose; clear of the body so it doesn't fuse along the side
+ARM_REST_DROP = 0.22  # animations lower the arms by this much from the rest splay
+
+BONES = [  # name, parent, local position, rest euler (three.js XYZ), tail (local)
+    ('root', None, (0, 0, 0), (0, 0, 0), (0, 0.3, 0)),
+    ('hips', 'root', (0, HIPS_Y, 0), (0, 0, 0), (0, 0.25, 0)),
+    ('spine', 'hips', (0, 0.25, 0), (0, 0, 0), (0, 0.30, 0)),
+    ('chest', 'spine', (0, 0.30, 0), (0, 0, 0), (0, 0.25, 0)),
+    ('head', 'chest', (0, 0.25, 0), (0, 0, 0), (0, 0.40, 0)),
+]
+for _s, _sx in (('L', 1), ('R', -1)):
+    BONES += [
+        (f'upperArm_{_s}', 'chest', (0.255 * _sx, 0.09, 0), (0, 0, ARM_SPLAY * _sx), (0, -ARM_UP, 0)),
+        (f'foreArm_{_s}', f'upperArm_{_s}', (0, -ARM_UP, 0), (0, 0, 0), (0, -ARM_LO, 0)),
+        (f'hand_{_s}', f'foreArm_{_s}', (0, -ARM_LO, 0), (0, 0, 0), (0, -0.12, 0)),
+        (f'thigh_{_s}', 'hips', (0.14 * _sx, -0.08, 0), (0, 0, 0), (0, -LEG_UP, 0)),
+        (f'shin_{_s}', f'thigh_{_s}', (0, -LEG_UP, 0), (0, 0, 0), (0, -LEG_LO, 0)),
+        (f'foot_{_s}', f'shin_{_s}', (0, -LEG_LO, 0), (0, 0, 0), (0, -0.06, 0.16)),
+        (f'lid_{_s}', 'head', (0.105 * _sx, 0.16, 0.225), (0.45, 0.18 * _sx, 0), (0, 0, 0.12)),
+    ]
+NAMES = [b[0] for b in BONES]
+REST = {b[0]: b[3] for b in BONES}
+
+
+def rot(axis, a):
+    c, s = np.cos(a), np.sin(a)
+    if axis == 'x': return np.array([[1, 0, 0], [0, c, -s], [0, s, c]])
+    if axis == 'y': return np.array([[c, 0, s], [0, 1, 0], [-s, 0, c]])
+    return np.array([[c, -s, 0], [s, c, 0], [0, 0, 1]])
+
+
+def euler3(x, y, z):
+    return rot('x', x) @ rot('y', y) @ rot('z', z)
+
+
+def frames(rots=REST, hips_y=HIPS_Y):
+    F, P = {}, {}
+    for name, parent, pos, _, _ in BONES:
+        pos = np.array((0, hips_y, 0.0)) if name == 'hips' else np.array(pos, float)
+        R = euler3(*rots[name])
+        if parent:
+            F[name] = F[parent] @ R
+            P[name] = P[parent] + F[parent] @ pos
+        else:
+            F[name], P[name] = R, pos
+    return F, P
+
+
+F0, P0 = frames()
+
+# ------------------------------------------------------------------ SDF primitives
+PROFILE = [(0.0, 0.60), (0.18, 0.625), (0.29, 0.70), (0.32, 0.84), (0.315, 1.02), (0.295, 1.28),
+           (0.27, 1.50), (0.285, 1.70), (0.27, 1.86), (0.20, 1.97), (0.10, 2.025), (0.0, 2.04)]
+
+
+def _catmull(pts, samples=10):
+    pts = [pts[0]] + list(pts) + [pts[-1]]
+    out = []
+    for i in range(1, len(pts) - 2):
+        p0, p1, p2, p3 = (np.array(pts[j], float) for j in (i - 1, i, i + 1, i + 2))
+        for j in range(samples):
+            t = j / samples
+            out.append(0.5 * ((2 * p1) + (-p0 + p2) * t + (2 * p0 - 5 * p1 + 4 * p2 - p3) * t * t
+                              + (-p0 + 3 * p1 - 3 * p2 + p3) * t ** 3))
+    out.append(np.array(pts[-2], float))
+    out = np.array(out)
+    out[0, 0] = out[-1, 0] = 0
+    out[:, 0] = np.maximum(out[:, 0], 0)
+    return out
+
+
+_PROF = _catmull(PROFILE)
+
+
+def _seg_dist2d(q, a, b):
+    ab = b - a
+    t = np.clip(((q - a) @ ab) / (ab @ ab + 1e-12), 0, 1)
+    d = q - (a + t[:, None] * ab)
+    return np.sqrt((d * d).sum(1))
+
+
+def sd_body(p):
+    r = np.sqrt(p[:, 0] ** 2 + p[:, 2] ** 2)
+    q = np.stack([r, p[:, 1]], 1)
+    d = np.full(len(p), np.inf)
+    for a, b in zip(_PROF[:-1], _PROF[1:]):
+        d = np.minimum(d, _seg_dist2d(q, a, b))
+    # inside test: r < R(y) within the profile's y-range
+    ys, rs = _PROF[:, 1], _PROF[:, 0]
+    R = np.interp(p[:, 1], ys, rs, left=-1, right=-1)
+    inside = r < R
+    return np.where(inside, -d, d)
+
+
+def sd_capsule(p, a, b, ra, rb):
+    a, b = np.asarray(a, float), np.asarray(b, float)
+    ab = b - a
+    t = np.clip(((p - a) @ ab) / (ab @ ab), 0, 1)
+    d = p - (a + t[:, None] * ab)
+    return np.sqrt((d * d).sum(1)) - (ra + (rb - ra) * t), t
+
+
+def sd_ellipsoid(p, c, radii, R=np.eye(3)):
+    q = (p - c) @ R  # into ellipsoid local frame (R columns = local axes)
+    q = q / np.asarray(radii)
+    k0 = np.sqrt((q * q).sum(1))
+    k1 = np.sqrt(((q / np.asarray(radii)) ** 2).sum(1))
+    return k0 * (k0 - 1.0) / np.maximum(k1, 1e-9)
+
+
+def smin(a, b, k):
+    h = np.clip(0.5 + 0.5 * (b - a) / k, 0, 1)
+    return b + (a - b) * h - k * h * (1 - h)
+
+
+def _part_world(bone, pos, rot_e=(0, 0, 0)):
+    return P0[bone] + F0[bone] @ np.array(pos, float), F0[bone] @ euler3(*rot_e)
+
+
+def primitives(p):
+    """Returns list of (name, distance array, {bone: weight array})."""
+    out = []
+    # body
+    db = sd_body(p)
+    chain = [('hips', 0.85), ('spine', 1.10), ('chest', 1.40), ('head', 1.65)]
+    y = p[:, 1]
+    bw = {n: np.zeros(len(p)) for n, _ in chain}
+    bw['hips'][y <= chain[0][1]] = 1
+    bw['head'][y > chain[-1][1]] = 1
+    for (n0, h0), (n1, h1) in zip(chain, chain[1:]):
+        m = (y > h0) & (y <= h1)
+        t = np.clip((y[m] - h0) / (h1 - h0), 0, 1)
+        t = t * t * (3 - 2 * t)
+        bw[n0][m] += 1 - t
+        bw[n1][m] += t
+    out.append(('body', db, bw))
+    for s, sx in (('L', 1), ('R', -1)):
+        # arm: capsule shoulder -> wrist, hand + thumb ellipsoids
+        a, b = P0[f'upperArm_{s}'], P0[f'hand_{s}']
+        da, t = sd_capsule(p, a, b, 0.052, 0.045)
+        l = t * (ARM_UP + ARM_LO)
+        w = np.clip((l - (ARM_UP - 0.08)) / 0.16, 0, 1); w = w * w * (3 - 2 * w)
+        hc, hR = _part_world(f'hand_{s}', (0, -0.035, 0))
+        dh = sd_ellipsoid(p, hc, (0.068, 0.085, 0.052), hR)
+        tc, tR = _part_world(f'hand_{s}', (-0.045 * sx, 0.0, 0.03), (0, 0, 0.6 * sx))
+        dh = smin(dh, sd_ellipsoid(p, tc, (0.027, 0.042, 0.027), tR), 0.015)
+        out.append((f'arm_{s}', da, {f'upperArm_{s}': 1 - w, f'foreArm_{s}': w}))
+        out.append((f'hand_{s}', dh, {f'hand_{s}': np.ones(len(p))}))
+        # leg: capsule hip -> ankle, foot ellipsoid
+        a, b = P0[f'thigh_{s}'] + np.array((0, 0.1, 0)), P0[f'foot_{s}']
+        dl, t = sd_capsule(p, a, b, 0.068, 0.06)
+        l = t * (LEG_UP + LEG_LO + 0.1) - 0.1
+        w = np.clip((l - (LEG_UP - 0.08)) / 0.16, 0, 1); w = w * w * (3 - 2 * w)
+        fc, fR = _part_world(f'foot_{s}', (0, -0.035, 0.055))
+        df = sd_ellipsoid(p, fc, (0.088, 0.055, 0.158), fR)
+        out.append((f'leg_{s}', dl, {f'thigh_{s}': 1 - w, f'shin_{s}': w}))
+        out.append((f'foot_{s}', df, {f'foot_{s}': np.ones(len(p))}))
+    # brow
+    bc, bR = _part_world('head', (0, 0.255, 0.205), (0.3, 0, 0))
+    out.append(('brow', sd_ellipsoid(p, bc, (0.16, 0.028, 0.06), bR), {'head': np.ones(len(p))}))
+    return out
+
+
+BLEND = {'arm': 0.06, 'hand': 0.035, 'leg': 0.07, 'foot': 0.045, 'brow': 0.08}
+
+
+def clay_sdf(p):
+    prims = {name: d for name, d, _ in primitives(p)}
+    d = prims['body']
+    for s in ('L', 'R'):
+        arm = smin(prims[f'arm_{s}'], prims[f'hand_{s}'], BLEND['hand'])
+        leg = smin(prims[f'leg_{s}'], prims[f'foot_{s}'], BLEND['foot'])
+        d = smin(d, arm, BLEND['arm'])
+        d = smin(d, leg, BLEND['leg'])
+    d = smin(d, prims['brow'], BLEND['brow'])
+    return d
+
+
+def skin_weights(p, softness=0.014, max_influences=4):
+    """Per-vertex bone weights: each primitive's influence falls off with its distance."""
+    prims = primitives(p)
+    D = np.stack([d for _, d, _ in prims], 1)
+    infl = np.exp(-(D - D.min(1, keepdims=True)) / softness)
+    infl[infl < 0.01] = 0
+    infl /= infl.sum(1, keepdims=True)
+    W = {}
+    for i, (_, _, bw) in enumerate(prims):
+        for bone, w in bw.items():
+            W[bone] = W.get(bone, 0) + infl[:, i] * w
+    names = list(W)
+    M = np.stack([W[n] for n in names], 1)
+    # keep the strongest influences, renormalise
+    order = np.argsort(-M, 1)
+    keep = np.zeros_like(M, bool)
+    np.put_along_axis(keep, order[:, :max_influences], True, 1)
+    M = np.where(keep & (M > 0.005), M, 0)
+    M /= M.sum(1, keepdims=True)
+    return names, M

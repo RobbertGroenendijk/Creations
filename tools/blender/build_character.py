@@ -2,7 +2,9 @@
 Builds the green clay character in Blender: mesh, armature, skin weights,
 materials and four actions (Idle, Walk, Run, Blink). Exports FBX + saves .blend.
 
-Run:  blender -b --factory-startup -P tools/blender/build_character.py -- public/models
+Run:
+  python3 tools/blender/make_clay_mesh.py clay_dense.npz        # numpy + scikit-image
+  blender -b --factory-startup -P tools/blender/build_character.py -- public/models clay_dense.npz
 Tested with Blender 4.2 LTS.
 
 Geometry/pose maths is written in a Y-up, +Z-forward frame (same as three.js)
@@ -21,54 +23,33 @@ def rz(a): return Matrix.Rotation(a, 3, 'Z')
 def euler3(x, y, z): return rx(x) @ ry(y) @ rz(z)  # three.js 'XYZ' order
 C = rx(math.pi / 2)  # (x, y, z) -> (x, -z, y)
 
-# ---------------------------------------------------------------- skeleton
-ARM_UP, ARM_LO, LEG_UP, LEG_LO = 0.30, 0.28, 0.34, 0.34
-HIPS_Y = 0.85
-# name, parent, local position, rest euler, tail (local)
-BONES = [
-    ('root', None, (0, 0, 0), (0, 0, 0), (0, 0.3, 0)),
-    ('hips', 'root', (0, HIPS_Y, 0), (0, 0, 0), (0, 0.25, 0)),
-    ('spine', 'hips', (0, 0.25, 0), (0, 0, 0), (0, 0.30, 0)),
-    ('chest', 'spine', (0, 0.30, 0), (0, 0, 0), (0, 0.25, 0)),
-    ('head', 'chest', (0, 0.25, 0), (0, 0, 0), (0, 0.40, 0)),
-]
-for s, sx in (('L', 1), ('R', -1)):
-    BONES += [
-        (f'upperArm_{s}', 'chest', (0.245 * sx, 0.08, 0), (0, 0, 0.32 * sx), (0, -ARM_UP, 0)),
-        (f'foreArm_{s}', f'upperArm_{s}', (0, -ARM_UP, 0), (0, 0, 0), (0, -ARM_LO, 0)),
-        (f'hand_{s}', f'foreArm_{s}', (0, -ARM_LO, 0), (0, 0, 0), (0, -0.12, 0)),
-        (f'thigh_{s}', 'hips', (0.14 * sx, -0.08, 0), (0, 0, 0), (0, -LEG_UP, 0)),
-        (f'shin_{s}', f'thigh_{s}', (0, -LEG_UP, 0), (0, 0, 0), (0, -LEG_LO, 0)),
-        (f'foot_{s}', f'shin_{s}', (0, -LEG_LO, 0), (0, 0, 0), (0, -0.06, 0.16)),
-        (f'lid_{s}', 'head', (0.105 * sx, 0.16, 0.225), (0.45, 0.18 * sx, 0), (0, 0, 0.12)),
-    ]
-NAMES = [b[0] for b in BONES]
-REST = {b[0]: b[3] for b in BONES}
+import numpy as np
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import character_def as cd
 
-def js_frames(rots, hips_y=HIPS_Y):
-    F, P = {}, {}
-    for name, parent, pos, _, _ in BONES:
-        pos = Vector((0, hips_y, 0)) if name == 'hips' else Vector(pos)
-        R = euler3(*rots[name])
-        if parent:
-            F[name] = F[parent] @ R
-            P[name] = P[parent] + F[parent] @ pos
-        else:
-            F[name], P[name] = R, pos
-    return F, P
+DENSE = sys.argv[sys.argv.index('--') + 2] if len(sys.argv) > sys.argv.index('--') + 2 else 'clay_dense.npz'
+VOXEL_SIZE = 0.026  # ~ quad edge length in metres
+
+def M3(a): return Matrix([list(r) for r in a])
+def V(a): return Vector([float(x) for x in a])
+
+BONES, NAMES, REST = cd.BONES, cd.NAMES, cd.REST
+ARM_UP, ARM_LO = cd.ARM_UP, cd.ARM_LO
+
+def js_frames(rots, hips_y=cd.HIPS_Y):
+    F, P = cd.frames(rots, hips_y)
+    return {k: M3(v) for k, v in F.items()}, {k: V(v) for k, v in P.items()}
 
 F0, P0 = js_frames(REST)
 
-# ---------------------------------------------------------------- geometry
+# ---------------------------------------------------------------- small rigid parts (eyes, lids)
 verts, faces, fmat, vweights = [], [], [], []
 MAT_CLAY, MAT_EYE, MAT_PUPIL = 0, 1, 2
 
-def add_grid(rows, centers, wfun, mat, wrap=True):
-    """rows: list of rings (lists of JS points). centers: one JS point per ring."""
+def add_grid(rows, centers, wfun, mat):
     ids = []
     for ring in rows:
-        degenerate = all((p - ring[0]).length < 1e-7 for p in ring)
-        if degenerate:
+        if all((p - ring[0]).length < 1e-7 for p in ring):
             i = len(verts); verts.append(ring[0]); vweights.append(wfun(ring[0]))
             ids.append([i] * len(ring))
         else:
@@ -78,102 +59,38 @@ def add_grid(rows, centers, wfun, mat, wrap=True):
             ids.append(row)
     n = len(rows[0])
     for r in range(len(rows) - 1):
-        for k in range(n if wrap else n - 1):
+        for k in range(n):
             k2 = (k + 1) % n
-            quad = [ids[r][k], ids[r][k2], ids[r + 1][k2], ids[r + 1][k]]
             f = []
-            for i in quad:
+            for i in (ids[r][k], ids[r][k2], ids[r + 1][k2], ids[r + 1][k]):
                 if i not in f: f.append(i)
             if len(f) < 3: continue
             a, b, c = (verts[i] for i in f[:3])
-            nrm = (b - a).cross(c - a)
             ctr = sum((verts[i] for i in f), Vector()) / len(f)
-            ref = (centers[r] + centers[r + 1]) / 2
-            if nrm.dot(ctr - ref) < 0: f.reverse()
+            if (b - a).cross(c - a).dot(ctr - (centers[r] + centers[r + 1]) / 2) < 0: f.reverse()
             faces.append(f); fmat.append(mat)
 
-def ring_pts(r, y, n):
-    return [Vector((r * math.cos(TAU * k / n), y, r * math.sin(TAU * k / n))) for k in range(n)]
+def euler3(x, y, z): return M3(cd.euler3(x, y, z))
 
-# --- body (lathe)
-def catmull(pts, samples):
-    pts = [pts[0]] + pts + [pts[-1]]
-    out = []
-    for i in range(1, len(pts) - 2):
-        p0, p1, p2, p3 = pts[i - 1], pts[i], pts[i + 1], pts[i + 2]
-        for j in range(samples):
-            t = j / samples
-            out.append(0.5 * ((2 * p1) + (-p0 + p2) * t + (2 * p0 - 5 * p1 + 4 * p2 - p3) * t * t + (-p0 + 3 * p1 - 3 * p2 + p3) * t ** 3))
-    out.append(pts[-2])
-    return out
-
-PROFILE = [(0.0, 0.6), (0.18, 0.625), (0.29, 0.7), (0.32, 0.84), (0.315, 1.02), (0.295, 1.28),
-           (0.27, 1.5), (0.285, 1.7), (0.27, 1.86), (0.2, 1.97), (0.1, 2.025), (0.0, 2.04)]
-prof = catmull([Vector(p) for p in PROFILE], 8)
-prof[0].x = 0; prof[-1].x = 0
-CHAIN = [('hips', 0.85), ('spine', 1.10), ('chest', 1.40), ('head', 1.65)]
-
-def smooth(a, b, x):
-    t = min(1, max(0, (x - a) / (b - a)))
-    return t * t * (3 - 2 * t)
-
-def body_w(p):
-    y = p.y
-    if y <= CHAIN[0][1]: return {'hips': 1.0}
-    for (n0, h0), (n1, h1) in zip(CHAIN, CHAIN[1:]):
-        if y <= h1:
-            t = smooth(h0, h1, y)
-            return {n0: 1 - t, n1: t}
-    return {'head': 1.0}
-
-N_BODY = 56
-add_grid([ring_pts(max(0, p.x), p.y, N_BODY) for p in prof], [Vector((0, p.y, 0)) for p in prof], body_w, MAT_CLAY)
-
-# --- limbs (two-bone tubes)
-def add_limb(top, mid, l1, l2, radius, extra):
-    total = l1 + l2 + extra
-    segs, n = 48, 16
-    rows, centers, ys = [], [], []
-    for i in range(segs + 1):
-        y = extra - total * i / segs
-        r = radius * 0.92 + (radius - radius * 0.92) * (i / segs)
-        ring = [P0[top] + F0[top] @ q for q in ring_pts(r, y, n)]
-        rows.append(ring); centers.append(P0[top] + F0[top] @ Vector((0, y, 0)))
-    def w(p):
-        d = -(F0[top].transposed() @ (p - P0[top])).y
-        t = smooth(l1 - 0.08, l1 + 0.08, d)
-        return {top: 1 - t, mid: t}
-    add_grid(rows, centers, w, MAT_CLAY)
-
-for s in ('L', 'R'):
-    add_limb(f'upperArm_{s}', f'foreArm_{s}', ARM_UP, ARM_LO, 0.05, 0.06)
-    add_limb(f'thigh_{s}', f'shin_{s}', LEG_UP, LEG_LO, 0.065, 0.12)
-
-# --- rigid ellipsoids
-def add_ellipsoid(bone, pos, scale, rot=(0, 0, 0), mat=MAT_CLAY, radius=1.0, phi_max=math.pi, lat=20, lon=32):
+def add_ellipsoid(bone, pos, scale, rot=(0, 0, 0), mat=MAT_CLAY, radius=1.0, phi_max=math.pi, lat=12, lon=20):
     Fb, Pb = F0[bone], P0[bone]
     Rp = euler3(*rot)
     center = Pb + Fb @ Vector(pos)
-    rows, centers = [], []
+    rows = []
     for i in range(lat + 1):
         phi = phi_max * i / lat
         ring = []
         for k in range(lon):
             th = TAU * k / lon
             d = Vector((math.sin(phi) * math.cos(th), math.cos(phi), math.sin(phi) * math.sin(th))) * radius
-            local = Vector(pos) + Rp @ Vector((d.x * scale[0], d.y * scale[1], d.z * scale[2]))
-            ring.append(Pb + Fb @ local)
-        rows.append(ring); centers.append(center)
-    add_grid(rows, centers, lambda p: {bone: 1.0}, mat)
+            ring.append(Pb + Fb @ (Vector(pos) + Rp @ Vector((d.x * scale[0], d.y * scale[1], d.z * scale[2]))))
+        rows.append(ring)
+    add_grid(rows, [center] * len(rows), lambda p: {bone: 1.0}, mat)
 
 for s, sx in (('L', 1), ('R', -1)):
-    add_ellipsoid(f'hand_{s}', (0, -0.03, 0), (0.07, 0.085, 0.055))
-    add_ellipsoid(f'hand_{s}', (-0.045 * sx, 0, 0.03), (0.028, 0.04, 0.028), (0, 0, 0.6 * sx), lat=10, lon=16)
-    add_ellipsoid(f'foot_{s}', (0, -0.04, 0.055), (0.085, 0.05, 0.155))
-    add_ellipsoid('head', (0.105 * sx, 0.16, 0.225), (0.088,) * 3, (0, 0.18 * sx, 0), MAT_EYE)
-    add_ellipsoid('head', (0.119 * sx, 0.152, 0.305), (0.036, 0.036, 0.018), mat=MAT_PUPIL, lat=12, lon=20)
-    add_ellipsoid(f'lid_{s}', (0, 0, 0), (1, 1, 1), radius=0.095, phi_max=math.pi * 0.42, lat=10)
-add_ellipsoid('head', (0, 0.265, 0.19), (0.18, 0.035, 0.07), (0.25, 0, 0))
+    add_ellipsoid('head', (0.105 * sx, 0.16, 0.225), (0.088,) * 3, (0, 0.18 * sx, 0), MAT_EYE, lat=12, lon=20)
+    add_ellipsoid('head', (0.119 * sx, 0.152, 0.305), (0.036, 0.036, 0.018), mat=MAT_PUPIL, lat=6, lon=12)
+    add_ellipsoid(f'lid_{s}', (0, 0, 0), (1, 1, 1), radius=0.095, phi_max=math.pi * 0.42, lat=5, lon=20)
 
 # ---------------------------------------------------------------- Blender scene
 bpy.ops.wm.read_factory_settings(use_empty=True)
@@ -217,24 +134,73 @@ arm_data.display_type = 'STICK'
 R_REST = {n: arm_data.bones[n].matrix_local.to_3x3() for n in NAMES}
 K = {n: (C @ F0[n]).inverted() @ R_REST[n] for n in NAMES}
 
-# mesh
+# clay: dense marching-cubes mesh -> quad retopo -> snap to surface -> weights
+data = np.load(DENSE)
+dv, df = data['verts'], data['faces']
+clay_me = bpy.data.meshes.new('ClayDense')
+clay_me.from_pydata([C @ V(v) for v in dv], [], [list(map(int, f)) for f in df])
+clay_me.update()
+clay = bpy.data.objects.new('ClayDense', clay_me)
+scene.collection.objects.link(clay)
+for o in bpy.context.selected_objects: o.select_set(False)
+bpy.context.view_layer.objects.active = clay
+clay.select_set(True)
+# Coarse voxel remesh -> even all-quad topology; relax; then snap onto the exact SDF surface below.
+vox = clay.modifiers.new('vox', 'REMESH')
+vox.mode = 'VOXEL'
+vox.voxel_size = VOXEL_SIZE
+vox.adaptivity = 0.0
+bpy.ops.object.modifier_apply(modifier='vox')
+relax = clay.modifiers.new('relax', 'SMOOTH')
+relax.factor = 0.5
+relax.iterations = 6
+bpy.ops.object.modifier_apply(modifier='relax')
+clay_me = clay.data
+print(f'retopo clay: {len(clay_me.vertices)} verts, {len(clay_me.polygons)} faces, '
+      f'{sum(len(p.vertices) == 4 for p in clay_me.polygons)} quads')
+
+Cinv = C.inverted()
+cv = np.array([list(Cinv @ v.co) for v in clay_me.vertices])
+# snap onto the exact clay surface (Newton steps along the SDF gradient)
+for _ in range(6):
+    d = cd.clay_sdf(cv)
+    g = np.zeros_like(cv)
+    for k in range(3):
+        e = np.zeros(3); e[k] = 1e-3
+        g[:, k] = (cd.clay_sdf(cv + e) - cd.clay_sdf(cv - e)) / 2e-3
+    g /= np.maximum(np.linalg.norm(g, axis=1, keepdims=True), 1e-9)
+    cv -= d[:, None] * g
+print('max surface error after snap:', float(np.abs(cd.clay_sdf(cv)).max()))
+wnames, W = cd.skin_weights(cv)
+clay_faces = [list(p.vertices) for p in clay_me.polygons]
+bpy.data.objects.remove(clay)
+
+n0 = len(cv)
+all_verts = [C @ V(v) for v in cv] + [C @ v for v in verts]
+all_faces = clay_faces + [[i + n0 for i in f] for f in faces]
+all_mats = [MAT_CLAY] * len(clay_faces) + fmat
+
 me = bpy.data.meshes.new('Character')
-me.from_pydata([C @ v for v in verts], [], faces)
+me.from_pydata(all_verts, [], all_faces)
 me.update()
 for m in mats: me.materials.append(m)
-for poly, mi in zip(me.polygons, fmat):
+for poly, mi in zip(me.polygons, all_mats):
     poly.material_index = mi
     poly.use_smooth = True
 obj = bpy.data.objects.new('Character', me)
 scene.collection.objects.link(obj)
 obj.parent = arm
 groups = {n: obj.vertex_groups.new(name=n) for n in NAMES if n != 'root'}
+for j, n in enumerate(wnames):
+    col = W[:, j]
+    for i in np.nonzero(col > 1e-4)[0]:
+        groups[n].add([int(i)], float(col[i]), 'REPLACE')
 for i, w in enumerate(vweights):
     for n, val in w.items():
-        if val > 1e-4: groups[n].add([i], val, 'REPLACE')
+        groups[n].add([i + n0], val, 'REPLACE')
 mod = obj.modifiers.new('Armature', 'ARMATURE')
 mod.object = arm
-print(f'mesh: {len(me.vertices)} verts, {len(me.polygons)} faces')
+print(f'final mesh: {len(me.vertices)} verts, {len(me.polygons)} faces')
 
 # ---------------------------------------------------------------- animation
 def gait(phase, walk, run, t):
@@ -260,8 +226,8 @@ def gait(phase, walk, run, t):
                  0.05 * walk * math.sin(phase + 0.6) + 0.04 * math.sin(TAU * t / 2 + 0.5) * idle)
     arm_swing = 0.45 * walk + 0.45 * run
     lagL, lagR = math.sin(phase - 0.7), math.sin(phase + math.pi - 0.7)
-    o['upperArm_L'] = (arm_swing * s, 0, 0.04 * breathe * idle + 0.12 * run)
-    o['upperArm_R'] = (-arm_swing * s, 0, -0.04 * breathe * idle - 0.12 * run)
+    o['upperArm_L'] = (arm_swing * s, 0, -cd.ARM_REST_DROP + 0.04 * breathe * idle + 0.12 * run)
+    o['upperArm_R'] = (-arm_swing * s, 0, cd.ARM_REST_DROP - 0.04 * breathe * idle - 0.12 * run)
     o['foreArm_L'] = (-0.15 - (0.25 * walk + 0.7 * run) * (0.5 + 0.5 * lagL), 0, 0)
     o['foreArm_R'] = (-0.15 - (0.25 * walk + 0.7 * run) * (0.5 + 0.5 * lagR), 0, 0)
     o['hand_L'] = (-0.1 * walk * lagL, 0, 0)
@@ -313,6 +279,7 @@ arm.animation_data.action = idle
 scene.frame_start, scene.frame_end = 0, 120
 
 # ---------------------------------------------------------------- export
+bpy.context.preferences.filepaths.save_version = 0
 bpy.ops.wm.save_as_mainfile(filepath=os.path.abspath(os.path.join(OUT, 'character.blend')))
 bpy.ops.export_scene.fbx(
     filepath=os.path.abspath(os.path.join(OUT, 'character.fbx')),
