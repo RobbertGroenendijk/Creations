@@ -1,3 +1,4 @@
+import { Suspense } from 'react'
 import { Canvas } from '@react-three/fiber'
 import { OrbitControls } from '@react-three/drei'
 import World from './world/World.jsx'
@@ -11,7 +12,9 @@ export default function App() {
     <div className="app">
       <Canvas shadows camera={{ position: [0, 2.3, 5.5], fov: 50 }} dpr={[1, 2]}>
         <World />
-        <Character />
+        <Suspense fallback={null}>
+          <Character />
+        </Suspense>
         <OrbitControls
           makeDefault
           target={[0, 1.2, 0]}
