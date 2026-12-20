@@ -28,16 +28,16 @@ const Effects = forwardRef(function Effects(_, ref) {
 
   useImperativeHandle(ref, () => ({
     puff(origin, backward) {
-      for (let i = 0; i < 14; i++) {
+      for (let i = 0; i < 7; i++) {
         const mat = new MeshStandardMaterial({
           color: assets.puffColors[i % 3], transparent: true, opacity: 0.8, roughness: 1, depthWrite: false,
         })
         const m = new Mesh(assets.puffGeo, mat)
-        m.position.copy(origin).add(new Vector3((Math.random() - 0.5) * 0.15, (Math.random() - 0.5) * 0.1, (Math.random() - 0.5) * 0.15))
-        const vel = backward.clone().multiplyScalar(0.6 + Math.random() * 0.8)
-          .add(new Vector3((Math.random() - 0.5) * 1.6, 0.25 + Math.random() * 0.5, (Math.random() - 0.5) * 0.6))
+        m.position.copy(origin).add(new Vector3((Math.random() - 0.5) * 0.06, (Math.random() - 0.5) * 0.04, (Math.random() - 0.5) * 0.06))
+        const vel = backward.clone().multiplyScalar(0.25 + Math.random() * 0.3)
+          .add(new Vector3((Math.random() - 0.5) * 0.4, 0.1 + Math.random() * 0.15, (Math.random() - 0.5) * 0.2))
         root.current.add(m)
-        parts.push({ obj: m, vel, age: -i * 0.03, life: 1.4 + Math.random() * 0.6, kind: 'puff', size: 0.08 + Math.random() * 0.08 })
+        parts.push({ obj: m, vel, age: -i * 0.03, life: 1.0 + Math.random() * 0.4, kind: 'puff', size: 0.03 + Math.random() * 0.025 })
       }
     },
     note(origin, side) {
@@ -66,7 +66,7 @@ const Effects = forwardRef(function Effects(_, ref) {
       p.obj.position.addScaledVector(p.vel, dt)
       if (p.kind === 'puff') {
         p.vel.multiplyScalar(1 - 1.8 * dt)
-        p.obj.scale.setScalar(p.size * (1 + 4.5 * Math.sqrt(k)))
+        p.obj.scale.setScalar(p.size * (1 + 2 * Math.sqrt(k)))
         p.obj.material.opacity = 0.8 * (1 - k)
       } else {
         p.obj.position.x += Math.sin(p.age * 5 + p.phase) * 0.004
