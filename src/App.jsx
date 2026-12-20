@@ -1,16 +1,32 @@
 import { Canvas } from '@react-three/fiber'
 import { OrbitControls } from '@react-three/drei'
-import SpinningBox from './components/SpinningBox.jsx'
+import World from './world/World.jsx'
+import Character from './character/Character.jsx'
+import Joystick from './ui/Joystick.jsx'
+
+const isTouch = typeof window !== 'undefined' && window.matchMedia('(pointer: coarse)').matches
 
 export default function App() {
   return (
-    <Canvas camera={{ position: [3, 2, 5], fov: 50 }} dpr={[1, 2]}>
-      <color attach="background" args={['#111']} />
-      <ambientLight intensity={0.6} />
-      <directionalLight position={[5, 5, 5]} intensity={2} />
-      <directionalLight position={[-4, -2, -3]} intensity={0.5} />
-      <SpinningBox />
-      <OrbitControls enableDamping />
-    </Canvas>
+    <div className="app">
+      <Canvas shadows camera={{ position: [0, 2.3, 5.5], fov: 50 }} dpr={[1, 2]}>
+        <World />
+        <Character />
+        <OrbitControls
+          makeDefault
+          target={[0, 1.2, 0]}
+          enablePan={false}
+          enableDamping
+          minDistance={2.5}
+          maxDistance={14}
+          maxPolarAngle={Math.PI * 0.47}
+        />
+      </Canvas>
+      {isTouch ? (
+        <Joystick />
+      ) : (
+        <div className="hint">WASD / arrows to walk · Shift to run · drag to orbit</div>
+      )}
+    </div>
   )
 }
