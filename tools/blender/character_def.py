@@ -39,6 +39,13 @@ SOCKET_GAP = -0.022  # socket is a dish well *behind* the eyeball surface; clay 
 LID_OPEN_X = -1.25   # lid tucked up and back inside the clay
 LID_CLOSED_X = 1.5   # lid swept down over the eye
 
+# face rig: jaw opens the mouth groove, corners pucker / smile (head-bone local)
+BONES += [
+    ('jaw', 'head', (0, 0.0, 0.12), (0, 0, 0), (0, 0, 0.15)),
+    ('mouthCorner_L', 'head', (0.1, 0.007, 0.25), (0, 0, 0), (0, 0, 0.04)),
+    ('mouthCorner_R', 'head', (-0.1, 0.007, 0.25), (0, 0, 0), (0, 0, 0.04)),
+]
+
 NAMES = [b[0] for b in BONES]
 REST = {b[0]: b[3] for b in BONES}
 
@@ -286,6 +293,23 @@ def skin_weights(p, softness=0.014, max_influences=4):
     for i, (_, _, bw) in enumerate(prims):
         for bone, w in bw.items():
             W[bone] = W.get(bone, 0) + infl[:, i] * w
+    # face: region under the mouth groove follows the jaw, mouth corners follow corner bones
+    x, y, z = p[:, 0], p[:, 1], p[:, 2]
+    front = np.clip((z - 0.12) / 0.06, 0, 1)
+    line = MOUTH_Y + MOUTH_CURVE * np.clip(x / MOUTH_W, -1.3, 1.3) ** 2
+    below = np.clip((line - y + 0.004) / 0.01, 0, 1)
+    ell = np.sqrt((x / 0.14) ** 2 + ((y - (MOUTH_Y - 0.03)) / 0.075) ** 2)
+    w_jaw = below * (1 - np.clip((ell - 0.55) / 0.45, 0, 1)) * front
+    corner_w = {}
+    for side, pt in (('L', MOUTH_PTS[-1]), ('R', MOUTH_PTS[0])):
+        dist = np.sqrt(((p - pt) ** 2).sum(1))
+        corner_w[side] = (1 - np.clip((dist - 0.012) / 0.04, 0, 1)) * front
+    face = w_jaw + corner_w['L'] + corner_w['R']
+    scale = np.where(face > 1, 1 / np.maximum(face, 1e-9), 1)
+    w_jaw, cL, cR = w_jaw * scale, corner_w['L'] * scale, corner_w['R'] * scale
+    face = w_jaw + cL + cR
+    for k in W: W[k] = W[k] * (1 - face)
+    W['jaw'], W['mouthCorner_L'], W['mouthCorner_R'] = w_jaw, cL, cR
     names = list(W)
     M = np.stack([W[n] for n in names], 1)
     # keep the strongest influences, renormalise
@@ -295,3 +319,12 @@ def skin_weights(p, softness=0.014, max_influences=4):
     M = np.where(keep & (M > 0.005), M, 0)
     M /= M.sum(1, keepdims=True)
     return names, M
+
+
+def mouth_darkness(p):
+    """0..1 darkness for the inside of the mouth groove (painted as vertex colour)."""
+    d = np.full(len(p), np.inf)
+    for a, b in zip(MOUTH_PTS[:-1], MOUTH_PTS[1:]):
+        d = np.minimum(d, sd_capsule(p, a, b, 0, 0)[0])
+    t = np.clip((d - (MOUTH_R + 0.003)) / 0.006, 0, 1)
+    return (1 - t * t * (3 - 2 * t)) * (p[:, 2] > 0.15)

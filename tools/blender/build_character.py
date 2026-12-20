@@ -227,6 +227,14 @@ for j, n in enumerate(wnames):
 for i, w in enumerate(vweights):
     for n, val in w.items():
         groups[n].add([i + n0], val, 'REPLACE')
+# vertex colour: dark inside the mouth groove (multiplied with the clay colour)
+dark = cd.mouth_darkness(cv)
+col_attr = me.color_attributes.new('Col', 'BYTE_COLOR', 'POINT')
+inside = (0.09, 0.03, 0.05)
+for i in range(len(me.vertices)):
+    k = float(dark[i]) if i < n0 else 0.0
+    col_attr.data[i].color = (1 - k + k * inside[0], 1 - k + k * inside[1], 1 - k + k * inside[2], 1)
+print('mouth-dark verts:', int((dark > 0.5).sum()))
 mod = obj.modifiers.new('Armature', 'ARMATURE')
 mod.object = arm
 print(f'final mesh: {len(me.vertices)} verts, {len(me.polygons)} faces')
@@ -264,7 +272,9 @@ def gait(phase, walk, run, t):
     return o, dy
 
 prev_q = {}
-def set_pose(offsets, dy, frame):
+def set_pose(offsets, locs, frame):
+    """offsets: euler deltas per bone (three.js XYZ, parent frame);
+    locs: translation per bone in its parent's frame (JS axes, metres)."""
     rots = {n: tuple(a + b for a, b in zip(REST[n], offsets.get(n, (0, 0, 0)))) for n in NAMES}
     Fp, _ = js_frames(rots)
     B = {}
@@ -277,9 +287,12 @@ def set_pose(offsets, dy, frame):
         pb = arm.pose.bones[name]
         pb.rotation_mode = 'QUATERNION'
         pb.rotation_quaternion = q
-        pb.location = (0, 0, 0)
-        if name == 'hips':
-            pb.location = R_REST['hips'].inverted() @ (C @ Vector((0, dy, 0)))
+        d = locs.get(name)
+        if d:
+            pf = F0[parent] if parent else Matrix.Identity(3)
+            pb.location = R_REST[name].inverted() @ (C @ pf @ Vector(d))
+        else:
+            pb.location = (0, 0, 0)
         pb.keyframe_insert('rotation_quaternion', frame=frame, group=name)
         pb.keyframe_insert('location', frame=frame, group=name)
 
@@ -290,20 +303,130 @@ def make_action(name, frames, fn):
     arm.animation_data.action = act
     prev_q.clear()
     for f in range(frames + 1):
-        offsets, dy = fn(f / frames, f / scene.render.fps)
-        set_pose(offsets, dy, f)
+        offsets, locs = fn(f / frames, f / scene.render.fps)
+        set_pose(offsets, locs, f)
     act.frame_range = (0, frames)
     for fc in act.fcurves:
         for kp in fc.keyframe_points: kp.interpolation = 'LINEAR'
+    print(f'action {name}: {frames} frames')
     return act
 
-make_action('Walk', 24, lambda u, t: gait(TAU * u, 1, 0, 0))
-make_action('Run', 18, lambda u, t: gait(TAU * u, 1, 1, 0))
+def loco(phase, walk, run, t):
+    o, dy = gait(phase, walk, run, t)
+    return o, {'hips': (0, dy, 0)}
+
+# ---- helpers for the expressive actions
+def ss(a, b, x):
+    t = min(1, max(0, (x - a) / (b - a)))
+    return t * t * (3 - 2 * t)
+
+def bump(u, a, b, c, d):
+    """0 -> 1 between a..b, hold, 1 -> 0 between c..d"""
+    return ss(a, b, u) * (1 - ss(c, d, u))
+
+def add(o, bone, x=0, y=0, z=0):
+    ox, oy, oz = o.get(bone, (0, 0, 0))
+    o[bone] = (ox + x, oy + y, oz + z)
+
+LID = cd.LID_CLOSED_X - cd.LID_OPEN_X
+def lids(o, amount):
+    add(o, 'lid_L', LID * amount); add(o, 'lid_R', LID * amount)
+
+def mouth(locs, o, jaw=0.0, pucker=0.0, smile=0.0):
+    o['jaw'] = (jaw, 0, 0)
+    for side, sx in (('L', 1), ('R', -1)):
+        locs[f'mouthCorner_{side}'] = (sx * (-0.055 * pucker + 0.012 * smile), 0.012 * smile - 0.006 * pucker, 0.016 * pucker)
+
+def legs_bend(o, b, side=None):
+    for s in (('L', 'R') if side is None else (side,)):
+        add(o, f'thigh_{s}', -0.35 * b); add(o, f'shin_{s}', 0.7 * b); add(o, f'foot_{s}', -0.35 * b)
+
+def yawn(u, t):
+    o, dy = gait(0, 0, 0, t)
+    e = bump(u, 0.08, 0.42, 0.72, 0.97)
+    shiver = math.sin(t * 38) * 0.015 * bump(u, 0.4, 0.45, 0.65, 0.7)
+    add(o, 'spine', -0.12 * e); add(o, 'chest', -0.1 * e + shiver); add(o, 'head', -0.28 * e)
+    for s, sx in (('L', 1), ('R', -1)):
+        add(o, f'upperArm_{s}', -0.15 * e, 0, sx * 2.35 * e)
+        add(o, f'foreArm_{s}', -0.7 * e)
+        add(o, f'hand_{s}', 0.4 * e)
+    for s in ('L', 'R'): add(o, f'foot_{s}', 0.25 * e)  # up on toes a bit
+    lids(o, 0.8 * e)
+    locs = {'hips': (0, dy + 0.035 * e, 0)}
+    mouth(locs, o, jaw=0.42 * e, pucker=0.25 * e)
+    return o, locs
+
+def fart(u, t):
+    o, dy = gait(0, 0, 0, t)
+    look = bump(u, 0.0, 0.1, 0.22, 0.3)          # glance around
+    squat = bump(u, 0.22, 0.34, 0.38, 0.44)       # brace
+    pop = bump(u, 0.38, 0.41, 0.46, 0.6)          # butt pops back, little hop
+    oops = bump(u, 0.44, 0.52, 0.82, 0.97)        # embarrassed
+    add(o, 'head', 0.05 * look, 0.45 * math.sin(u / 0.3 * 2 * math.pi) * look)
+    add(o, 'spine', 0.18 * squat + 0.3 * pop); add(o, 'hips', -0.15 * pop)
+    legs_bend(o, 0.5 * squat + 0.2 * pop)
+    for s, sx in (('L', 1), ('R', -1)):
+        add(o, f'upperArm_{s}', -0.2 * pop, 0, sx * (0.35 * squat + 0.9 * pop))
+        add(o, f'foreArm_{s}', -0.6 * pop)
+    # oops: hands to face-ish, head down, shake
+    add(o, 'head', 0.2 * oops, 0.12 * math.sin(t * 16) * oops)
+    for s, sx in (('L', 1), ('R', -1)):
+        add(o, f'upperArm_{s}', -0.9 * oops, 0, -sx * 0.05 * oops)
+        add(o, f'foreArm_{s}', -1.3 * oops)
+    lids(o, 0.55 * pop + 0.35 * oops)
+    hop = 0.05 * math.sin(min(1, max(0, (u - 0.4) / 0.08)) * math.pi)
+    locs = {'hips': (0, dy - 0.06 * squat + hop, -0.03 * pop)}
+    mouth(locs, o, jaw=0.06 * oops, pucker=0.9 * oops + 0.4 * pop)
+    return o, locs
+
+def whistle(u, t):
+    o, dy = gait(0, 0, 0, t)
+    e = bump(u, 0.0, 0.1, 0.9, 1.0)
+    beat = u * 5 * 2  # 5 s, 2 beats per second
+    sway = math.sin(math.pi * beat)
+    add(o, 'head', 0.04 * e * math.sin(2 * math.pi * beat), 0.08 * e * sway, 0.12 * e * sway)
+    add(o, 'chest', 0, 0, -0.04 * e * sway); add(o, 'hips', 0, 0, 0.03 * e * sway)
+    for s, sx in (('L', 1), ('R', -1)):  # hands behind the back
+        add(o, f'upperArm_{s}', 0.55 * e, 0, -sx * 0.18 * e)
+        add(o, f'foreArm_{s}', -0.35 * e)
+    tap = max(0, math.sin(2 * math.pi * beat)) * e
+    add(o, 'foot_R', -0.35 * tap)
+    lids(o, 0.3 * e)
+    locs = {'hips': (0, dy, 0)}
+    mouth(locs, o, jaw=0.16 * e, pucker=1.0 * e)
+    return o, locs
+
+def dance(u, t):
+    o, dy = gait(0, 0, 0, t)
+    e = bump(u, 0.0, 0.06, 0.94, 1.0)
+    beat = u * 4 * 2  # 4 s, 2 beats per second
+    b = abs(math.sin(math.pi * beat))           # bounce every beat
+    sway = math.sin(math.pi * beat / 2)          # side-to-side every 2 beats
+    legs_bend(o, 0.35 * (1 - b) * e)
+    add(o, 'hips', 0, 0, -0.12 * sway * e); add(o, 'chest', 0, 0.2 * sway * e, 0.18 * sway * e)
+    add(o, 'head', 0.12 * math.sin(2 * math.pi * beat) * e, 0, -0.1 * sway * e)
+    for s, sx, ph in (('L', 1, 0), ('R', -1, math.pi)):
+        up = 0.5 + 0.5 * math.sin(math.pi * beat / 2 + ph)
+        add(o, f'upperArm_{s}', -0.2 * e, 0, sx * (0.4 + 1.5 * up) * e)
+        add(o, f'foreArm_{s}', -(0.5 + 0.7 * up) * e)
+        add(o, f'hand_{s}', 0, 0, sx * 0.5 * math.sin(2 * math.pi * beat) * e)
+    spin = ss(0.72, 0.9, u)                      # a full spin near the end
+    add(o, 'hips', 0, 2 * math.pi * spin, 0)
+    locs = {'hips': (0.06 * sway * e, dy - 0.06 * (1 - b) * e, 0)}
+    mouth(locs, o, jaw=0.12 * e, smile=1.0 * e)
+    return o, locs
+
+make_action('Walk', 24, lambda u, t: loco(TAU * u, 1, 0, 0))
+make_action('Run', 18, lambda u, t: loco(TAU * u, 1, 1, 0))
 def blink(u, t):
-    b = math.sin(math.pi * u) * (cd.LID_CLOSED_X - cd.LID_OPEN_X)
-    return {'lid_L': (b, 0, 0), 'lid_R': (b, 0, 0)}, 0
+    b = math.sin(math.pi * u) * LID
+    return {'lid_L': (b, 0, 0), 'lid_R': (b, 0, 0)}, {}
 make_action('Blink', 8, blink)
-idle = make_action('Idle', 120, lambda u, t: gait(0, 0, 0, t))
+make_action('Yawn', 96, yawn)
+make_action('Fart', 60, fart)
+make_action('Whistle', 150, whistle)
+make_action('Dance', 120, dance)
+idle = make_action('Idle', 120, lambda u, t: loco(0, 0, 0, t))
 arm.animation_data.action = idle
 scene.frame_start, scene.frame_end = 0, 120
 
@@ -317,6 +440,7 @@ bpy.ops.export_scene.fbx(
     apply_scale_options='FBX_SCALE_ALL',
     axis_forward='-Z', axis_up='Y',
     mesh_smooth_type='FACE',
+    colors_type='SRGB',
     add_leaf_bones=False,
     primary_bone_axis='Y', secondary_bone_axis='X',
     armature_nodetype='NULL',
