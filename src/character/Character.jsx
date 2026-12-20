@@ -11,6 +11,12 @@ import { listenKeyboard, readMove } from '../input/input.js'
 export const MODEL_URL = `${import.meta.env.BASE_URL}models/character.fbx`
 const HEIGHT = 2.04 // metres
 
+// Click-to-move: run when the target is far, walk when it's near.
+const RUN_DISTANCE = 5 // start running if the target is further than this (m)
+const WALK_DISTANCE = 3 // drop back to a walk when closer than this (m)
+const STOP_DISTANCE = 0.06
+const ARRIVE_GAIN = 2.2 // slows down smoothly over the last metre or so
+
 const WALK_SPEED = 1.7
 const RUN_SPEED = 3.8
 const WALK_STRIDE = 1.15 // metres per full walk cycle
@@ -85,7 +91,7 @@ export default function Character() {
   const controls = useThree((s) => s.controls)
 
   const st = useRef({
-    vel: new Vector3(), yaw: 0, cycle: 0, nextBlink: 2,
+    vel: new Vector3(), yaw: 0, running: false, to: new Vector3(), cycle: 0, nextBlink: 2,
     fwd: new Vector3(), right: new Vector3(), wish: new Vector3(), delta: new Vector3(),
   }).current
 
@@ -97,16 +103,34 @@ export default function Character() {
     const root = rig.holder
     const { actions } = rig
 
-    // Input relative to the camera
+    // Keyboard (desktop extra) overrides click-to-move
     const { x, y, run } = readMove()
-    camera.getWorldDirection(st.fwd)
-    st.fwd.y = 0
-    st.fwd.normalize()
-    st.right.crossVectors(st.fwd, UP).normalize()
-    st.wish.set(0, 0, 0).addScaledVector(st.fwd, y).addScaledVector(st.right, x)
-    const mag = Math.min(1, st.wish.length())
-    if (mag > 0.001) st.wish.normalize()
-    st.wish.multiplyScalar(mag * (run ? RUN_SPEED : WALK_SPEED))
+    const manual = Math.hypot(x, y) > 0.01
+    st.wish.set(0, 0, 0)
+    if (manual) {
+      player.hasTarget = false
+      camera.getWorldDirection(st.fwd)
+      st.fwd.y = 0
+      st.fwd.normalize()
+      st.right.crossVectors(st.fwd, UP).normalize()
+      st.wish.addScaledVector(st.fwd, y).addScaledVector(st.right, x)
+      const mag = Math.min(1, st.wish.length())
+      if (mag > 0.001) st.wish.normalize()
+      st.wish.multiplyScalar(mag * (run ? RUN_SPEED : WALK_SPEED))
+    } else if (player.hasTarget) {
+      st.to.subVectors(player.target, root.position)
+      st.to.y = 0
+      const dist = st.to.length()
+      if (dist < STOP_DISTANCE) {
+        player.hasTarget = false
+        st.running = false
+      } else {
+        if (dist > RUN_DISTANCE) st.running = true
+        else if (dist < WALK_DISTANCE) st.running = false
+        const cruise = st.running ? RUN_SPEED : WALK_SPEED
+        st.wish.copy(st.to).divideScalar(dist).multiplyScalar(Math.min(cruise, dist * ARRIVE_GAIN))
+      }
+    }
     st.vel.lerp(st.wish, damp(8, dt))
     const speed = st.vel.length()
 

@@ -3,9 +3,6 @@ import { Canvas } from '@react-three/fiber'
 import { OrbitControls } from '@react-three/drei'
 import World from './world/World.jsx'
 import Character from './character/Character.jsx'
-import Joystick from './ui/Joystick.jsx'
-
-const isTouch = typeof window !== 'undefined' && window.matchMedia('(pointer: coarse)').matches
 
 export default function App() {
   return (
@@ -25,11 +22,7 @@ export default function App() {
           maxPolarAngle={Math.PI * 0.47}
         />
       </Canvas>
-      {isTouch ? (
-        <Joystick />
-      ) : (
-        <div className="hint">WASD / arrows to walk · Shift to run · drag to orbit</div>
-      )}
+      <div className="hint">Tap the ground to move · drag to look around</div>
     </div>
   )
 }

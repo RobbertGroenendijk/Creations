@@ -8,15 +8,3 @@ html, body, #root, .app { width: 100%; height: 100%; overflow: hidden; backgroun
   background: rgba(0,0,0,0.35); padding: 6px 12px; border-radius: 999px;
   pointer-events: none; user-select: none;
 }
-
-.joystick {
-  position: absolute; left: 28px; bottom: 28px; width: 120px; height: 120px;
-  border-radius: 50%; background: rgba(255,255,255,0.08);
-  border: 1.5px solid rgba(255,255,255,0.22);
-  display: flex; align-items: center; justify-content: center;
-  touch-action: none; user-select: none; -webkit-user-select: none;
-}
-.joystick-knob {
-  width: 52px; height: 52px; border-radius: 50%;
-  background: rgba(255,255,255,0.35); pointer-events: none;
-}

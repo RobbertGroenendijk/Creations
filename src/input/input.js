@@ -1,7 +1,6 @@
-// Shared input state: keyboard + on-screen joystick.
+// Keyboard input (desktop extra; main control is click-to-move).
 export const input = {
   keys: new Set(),
-  joy: { x: 0, y: 0 },
 }
 
 let listening = false
@@ -19,11 +18,8 @@ const has = (...codes) => codes.some((c) => input.keys.has(c))
 export function readMove() {
   let x = (has('KeyD', 'ArrowRight') ? 1 : 0) - (has('KeyA', 'ArrowLeft') ? 1 : 0)
   let y = (has('KeyW', 'ArrowUp') ? 1 : 0) - (has('KeyS', 'ArrowDown') ? 1 : 0)
-  x += input.joy.x
-  y += input.joy.y
   const len = Math.hypot(x, y)
   if (len > 1) { x /= len; y /= len }
-  const joyLen = Math.hypot(input.joy.x, input.joy.y)
-  const run = has('ShiftLeft', 'ShiftRight') || joyLen > 0.92
+  const run = has('ShiftLeft', 'ShiftRight')
   return { x, y, run }
 }
