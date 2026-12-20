@@ -28,13 +28,13 @@ for _s, _sx in (('L', 1), ('R', -1)):
         (f'thigh_{_s}', 'hips', (0.14 * _sx, -0.08, 0), (0, 0, 0), (0, -LEG_UP, 0)),
         (f'shin_{_s}', f'thigh_{_s}', (0, -LEG_UP, 0), (0, 0, 0), (0, -LEG_LO, 0)),
         (f'foot_{_s}', f'shin_{_s}', (0, -LEG_LO, 0), (0, 0, 0), (0, -0.06, 0.16)),
-        (f'lid_{_s}', 'head', (0.1 * _sx, 0.15, 0.222), (-1.25, 0.2 * _sx, 0), (0, 0, 0.12)),
+        (f'lid_{_s}', 'head', (0.1 * _sx, 0.15, 0.2), (-1.25, 0.2 * _sx, 0), (0, 0, 0.12)),
     ]
 # Eyes: embedded in sockets carved into the head (head-bone local coordinates)
 EYE_R = 0.085
-EYE_POS = lambda sx: (0.1 * sx, 0.15, 0.222)
+EYE_POS = lambda sx: (0.1 * sx, 0.15, 0.2)
 EYE_EULER = lambda sx: (-0.08, 0.2 * sx, 0.0)   # eye axis = this rotation applied to +Z
-PUPIL_EULER = lambda sx: (-0.32, 0.24 * sx, 0.0)  # gaze slightly up, like the reference
+PUPIL_EULER = lambda sx: (-0.16, 0.22 * sx, 0.0)  # gaze slightly up, like the reference
 SOCKET_GAP = -0.022  # socket is a dish well *behind* the eyeball surface; clay rolls in and meets the eye cleanly
 LID_OPEN_X = -1.25   # lid tucked up and back inside the clay
 LID_CLOSED_X = 1.5   # lid swept down over the eye
@@ -218,14 +218,14 @@ def primitives(p):
     # raised clay rims around the eye sockets
     for s, sx in (('L', 1), ('R', -1)):
         c, a = eye_frame(sx)
-        out.append((f'rim_{s}', sd_torus(p, c + a * 0.028, a, 0.084, 0.02), {'head': np.ones(len(p))}))
+        out.append((f'rim_{s}', sd_torus(p, c + a * 0.012, a, 0.086, 0.011), {'head': np.ones(len(p))}))
     return out
 
 
-BLEND = {'arm': 0.06, 'hand': 0.035, 'leg': 0.07, 'foot': 0.045, 'rim': 0.045, 'socket': 0.02, 'mouth': 0.008}
+BLEND = {'arm': 0.06, 'hand': 0.035, 'leg': 0.07, 'foot': 0.045, 'rim': 0.03, 'socket': 0.014, 'mouth': 0.008, 'crease': 0.005}
 
 
-def clay_sdf(p):
+def clay_sdf(p, with_crease=True):
     prims = {name: d for name, d, _ in primitives(p)}
     d = prims['body']
     for s in ('L', 'R'):
@@ -238,7 +238,41 @@ def clay_sdf(p):
         d = smin(d, prims[f'rim_{s}'], BLEND['rim'])
         d = smax(d, -sd_sphere(p, c, EYE_R + SOCKET_GAP), BLEND['socket'])
     d = smax(d, -sd_mouth(p), BLEND['mouth'])
+    if with_crease:
+        # small crease where clay meets each eyeball, so they meet at a steep angle (no grazing seam)
+        for s, sx in (('L', 1), ('R', -1)):
+            d = smax(d, -(_dist_to_loop(p, eye_crease(sx)) - CREASE_R), BLEND['crease'])
     return d
+
+
+CREASE_R = 0.007
+_CREASE_CACHE = {}
+
+
+def _dist_to_loop(p, loop):
+    d = np.full(len(p), np.inf)
+    for a, b in zip(loop, np.roll(loop, -1, 0)):
+        d = np.minimum(d, sd_capsule(p, a, b, 0, 0)[0])
+    return d
+
+
+def eye_crease(sx, n=40):
+    """Closed loop on the eyeball surface where the (uncreased) clay meets it."""
+    if sx in _CREASE_CACHE: return _CREASE_CACHE[sx]
+    c, a = eye_frame(sx)
+    u = np.cross(a, (0, 1, 0)); u /= np.linalg.norm(u); v = np.cross(a, u)
+    pts = []
+    for phi in np.linspace(0, 2 * np.pi, n, endpoint=False):
+        side = np.cos(phi) * u + np.sin(phi) * v
+        lo, hi = 0.0, np.pi / 2  # angle from axis: lo is outside the clay, hi inside
+        for _ in range(30):
+            mid = 0.5 * (lo + hi)
+            q = c + EYE_R * (np.cos(mid) * a + np.sin(mid) * side)
+            if clay_sdf(q[None], with_crease=False)[0] > 0: lo = mid
+            else: hi = mid
+        pts.append(c + EYE_R * (np.cos(lo) * a + np.sin(lo) * side))
+    _CREASE_CACHE[sx] = np.array(pts)
+    return _CREASE_CACHE[sx]
 
 
 def skin_weights(p, softness=0.014, max_influences=4):

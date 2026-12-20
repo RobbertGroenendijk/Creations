@@ -91,10 +91,10 @@ for s, sx in (('L', 1), ('R', -1)):
     # eyeball sits in a socket carved into the clay (see character_def.clay_sdf)
     add_ellipsoid('head', cd.EYE_POS(sx), (cd.EYE_R,) * 3, cd.EYE_EULER(sx), MAT_EYE, lat=14, lon=24)
     gaze = M3(cd.euler3(*cd.PUPIL_EULER(sx)))
-    pupil_pos = Vector(cd.EYE_POS(sx)) + gaze @ Vector((0, 0, cd.EYE_R - 0.013))
-    add_ellipsoid('head', tuple(pupil_pos), (0.041, 0.035, 0.0145), cd.PUPIL_EULER(sx), MAT_PUPIL, lat=8, lon=16)
+    pupil_pos = Vector(cd.EYE_POS(sx)) + gaze @ Vector((0, 0, cd.EYE_R - 0.0105))
+    add_ellipsoid('head', tuple(pupil_pos), (0.034, 0.031, 0.0145), cd.PUPIL_EULER(sx), MAT_PUPIL, lat=10, lon=28)
     # eyelid: a clay cap tucked inside the socket gap; the Blink action sweeps it over the eye
-    add_ellipsoid(f'lid_{s}', (0, 0, 0), (1, 1, 1), radius=cd.EYE_R + 0.0035, phi_max=math.pi * 0.47, lat=6, lon=24)
+    add_ellipsoid(f'lid_{s}', (0, 0, 0), (1, 1, 1), radius=cd.EYE_R + 0.0065, phi_max=math.pi * 0.47, lat=6, lon=24)
 
 # ---------------------------------------------------------------- Blender scene
 bpy.ops.wm.read_factory_settings(use_empty=True)
