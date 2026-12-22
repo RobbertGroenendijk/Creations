@@ -356,29 +356,6 @@ def yawn(u, t):
     mouth(locs, o, jaw=0.42 * e, pucker=0.25 * e)
     return o, locs
 
-def fart(u, t):
-    o, dy = gait(0, 0, 0, t)
-    look = bump(u, 0.0, 0.1, 0.22, 0.3)          # glance around
-    squat = bump(u, 0.22, 0.34, 0.38, 0.44)       # brace
-    pop = bump(u, 0.38, 0.41, 0.46, 0.6)          # butt pops back, little hop
-    oops = bump(u, 0.44, 0.52, 0.82, 0.97)        # embarrassed
-    add(o, 'head', 0.05 * look, 0.45 * math.sin(u / 0.3 * 2 * math.pi) * look)
-    add(o, 'spine', 0.18 * squat + 0.3 * pop); add(o, 'hips', -0.15 * pop)
-    legs_bend(o, 0.5 * squat + 0.2 * pop)
-    for s, sx in (('L', 1), ('R', -1)):
-        add(o, f'upperArm_{s}', -0.2 * pop, 0, sx * (0.35 * squat + 0.9 * pop))
-        add(o, f'foreArm_{s}', -0.6 * pop)
-    # oops: hands to face-ish, head down, shake
-    add(o, 'head', 0.2 * oops, 0.12 * math.sin(t * 16) * oops)
-    for s, sx in (('L', 1), ('R', -1)):
-        add(o, f'upperArm_{s}', -0.9 * oops, 0, -sx * 0.05 * oops)
-        add(o, f'foreArm_{s}', -1.3 * oops)
-    lids(o, 0.55 * pop + 0.35 * oops)
-    hop = 0.05 * math.sin(min(1, max(0, (u - 0.4) / 0.08)) * math.pi)
-    locs = {'hips': (0, dy - 0.06 * squat + hop, -0.03 * pop)}
-    mouth(locs, o, jaw=0.06 * oops, pucker=0.9 * oops + 0.4 * pop)
-    return o, locs
-
 def whistle(u, t):
     o, dy = gait(0, 0, 0, t)
     e = bump(u, 0.0, 0.1, 0.9, 1.0)
@@ -423,7 +400,6 @@ def blink(u, t):
     return {'lid_L': (b, 0, 0), 'lid_R': (b, 0, 0)}, {}
 make_action('Blink', 8, blink)
 make_action('Yawn', 96, yawn)
-make_action('Fart', 60, fart)
 make_action('Whistle', 150, whistle)
 make_action('Dance', 120, dance)
 idle = make_action('Idle', 120, lambda u, t: loco(0, 0, 0, t))

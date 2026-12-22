@@ -26,55 +26,6 @@ export function setMuted(m) {
 }
 const ready = () => !muted && ctx && ctx.state === 'running'
 
-export function playFart() {
-  const ac = audio()
-  if (muted || !ac) return
-  const t = ac.currentTime
-  const dur = 0.75 + Math.random() * 0.35
-  const out = ac.createGain()
-  out.gain.setValueAtTime(0.0001, t)
-  out.gain.exponentialRampToValueAtTime(0.9, t + 0.03)
-  out.gain.setValueAtTime(0.9, t + dur * 0.6)
-  out.gain.exponentialRampToValueAtTime(0.0001, t + dur)
-  const lp = ac.createBiquadFilter()
-  lp.type = 'lowpass'
-  lp.frequency.value = 420
-  lp.Q.value = 6
-  lp.connect(out).connect(ac.destination)
-
-  // buzzy low tone with a wobbling pitch...
-  const osc = ac.createOscillator()
-  osc.type = 'sawtooth'
-  const f0 = 85 + Math.random() * 30
-  osc.frequency.setValueAtTime(f0, t)
-  osc.frequency.exponentialRampToValueAtTime(f0 * 0.55, t + dur)
-  const flutter = ac.createOscillator()
-  flutter.frequency.value = 22 + Math.random() * 10
-  const flutterGain = ac.createGain()
-  flutterGain.gain.value = 18
-  flutter.connect(flutterGain).connect(osc.frequency)
-  // ...chopped by a fast tremolo for the "brrrt"
-  const trem = ac.createGain()
-  const tremOsc = ac.createOscillator()
-  tremOsc.type = 'square'
-  tremOsc.frequency.value = 30 + Math.random() * 12
-  const tremDepth = ac.createGain()
-  tremDepth.gain.value = 0.45
-  trem.gain.value = 0.55
-  tremOsc.connect(tremDepth).connect(trem.gain)
-  osc.connect(trem).connect(lp)
-
-  // breathy noise
-  const noise = ac.createBufferSource()
-  const buf = ac.createBuffer(1, ac.sampleRate * dur, ac.sampleRate)
-  const data = buf.getChannelData(0)
-  for (let i = 0; i < data.length; i++) data[i] = (Math.random() * 2 - 1) * 0.35
-  noise.buffer = buf
-  noise.connect(lp)
-
-  for (const n of [osc, flutter, tremOsc, noise]) { n.start(t); n.stop(t + dur + 0.05) }
-}
-
 // A short whistled tune: [semitones from A4, beats]
 const TUNE = [[10, 1], [7, 1], [10, 1], [15, 2], [12, 1], [10, 1], [7, 2], [5, 1], [7, 1], [10, 2]]
 

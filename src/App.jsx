@@ -24,7 +24,7 @@ export default function App() {
           maxPolarAngle={Math.PI * 0.47}
         />
       </Canvas>
-      <div className="hint">Tap the ground to move · tap the character for a surprise</div>
+      <div className="hint">Tap the ground to move · drag to look around</div>
       <button
         className="mute"
         aria-label={muted ? 'Unmute sounds' : 'Mute sounds'}

@@ -8,7 +8,7 @@ import {
 import { player } from './playerState.js'
 import { listenKeyboard, readMove } from '../input/input.js'
 import Effects from '../fx/Effects.jsx'
-import { playFart, playWhistle } from '../audio/sounds.js'
+import { playWhistle } from '../audio/sounds.js'
 
 export const MODEL_URL = `${import.meta.env.BASE_URL}models/character.fbx`
 const HEIGHT = 2.04 // metres
@@ -27,7 +27,6 @@ const UP = new Vector3(0, 1, 0)
 
 // One-shot "special" animations layered over Idle/Walk/Run.
 const SPECIAL = {
-  Fart: { repeat: 1 },
   Yawn: { repeat: 1 },
   Whistle: { repeat: 1 },
   Dance: { repeat: 2 },
@@ -35,8 +34,6 @@ const SPECIAL = {
 const IDLE_SPECIALS = ['Yawn', 'Whistle', 'Dance']
 const IDLE_WAIT = [5, 11] // seconds standing still before an idle animation (random in range)
 const FADE = 0.3
-const FART_AT = 0.8 // s into the Fart clip when the puff happens
-const BUTT = new Vector3(0, 0.78, -0.34) // character-local
 const MOUTH = new Vector3(0, 1.64, 0.3)
 const clamp01 = (x) => Math.min(1, Math.max(0, x))
 const damp = (k, dt) => 1 - Math.exp(-k * dt)
@@ -98,7 +95,7 @@ function setupModel(fbx) {
   }
   actions.blink.setLoop(LoopOnce, 1)
 
-  // Specials keep their own eyelid + face tracks (yawn closes the eyes, fart squints...)
+  // Specials keep their own eyelid + face tracks (yawn closes the eyes...)
   const specials = {}
   for (const [name, cfg] of Object.entries(SPECIAL)) {
     const c = clip(name)
@@ -133,7 +130,7 @@ export default function Character() {
     sp.action.reset()
     sp.action.setEffectiveWeight(1)
     sp.action.play()
-    st.special = { name, sp, elapsed: 0, ending: false, fx: { puffed: false, notes: 0, whistled: false } }
+    st.special = { name, sp, elapsed: 0, ending: false, fx: { notes: 0, whistled: false } }
   }
 
   useEffect(() => listenKeyboard(), [])
@@ -177,10 +174,8 @@ export default function Character() {
       }
     }
     const wantsMove = st.wish.lengthSq() > 1e-4
-    // moving cancels a special (a fart is allowed to finish its puff first)
-    const fartHolding = st.special?.name === 'Fart' && !st.special.fx.puffed
-    if (st.special && wantsMove && !fartHolding) st.special.ending = true
-    if (fartHolding) st.wish.set(0, 0, 0)
+    // moving cancels a special
+    if (st.special && wantsMove) st.special.ending = true
     st.vel.lerp(st.wish, damp(8, dt))
     const speed = st.vel.length()
 
@@ -237,13 +232,6 @@ export default function Character() {
     // Effects + sounds timed to the clips
     if (st.special && !st.special.ending) {
       const s2 = st.special
-      if (s2.name === 'Fart' && !s2.fx.puffed && s2.elapsed > FART_AT) {
-        s2.fx.puffed = true
-        root.localToWorld(st.tmp.copy(BUTT))
-        st.tmp2.set(0, 0, -1).applyQuaternion(root.quaternion)
-        fx.current?.puff(st.tmp, st.tmp2)
-        playFart()
-      }
       if (s2.name === 'Whistle') {
         if (!s2.fx.whistled && s2.elapsed > 0.5) { s2.fx.whistled = true; playWhistle() }
         const n = Math.floor((s2.elapsed - 0.6) / 0.45)
@@ -263,26 +251,9 @@ export default function Character() {
     if (controls) controls.target.set(root.position.x, root.position.y + 1.2, root.position.z)
   })
 
-  const onHover = (on) => { document.body.style.cursor = on ? 'pointer' : '' }
   return (
     <>
-      <primitive object={rig.holder}>
-        {/* invisible, generous hit area: tap the character to make it fart */}
-        <mesh
-          position={[0, 1.02, 0]}
-          onClick={(e) => {
-            if (e.delta > 8) return
-            e.stopPropagation()
-            player.hasTarget = false
-            startSpecial('Fart')
-          }}
-          onPointerOver={() => onHover(true)}
-          onPointerOut={() => onHover(false)}
-        >
-          <capsuleGeometry args={[0.42, 1.25, 4, 12]} />
-          <meshBasicMaterial visible={false} />
-        </mesh>
-      </primitive>
+      <primitive object={rig.holder} />
       <Effects ref={fx} />
     </>
   )
